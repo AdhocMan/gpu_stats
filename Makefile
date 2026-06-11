@@ -1,82 +1,49 @@
-ARCH       := $(shell getconf LONG_BIT)
-OS         := $(shell cat /etc/issue)
+# Build configuration. Override on the command line or in the environment,
+# e.g. `make CUDA_HOME=/opt/cuda` or `make CXX=clang++`.
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
 
-ifneq (,$(wildcard /etc/redhat-release))
-    RHEL_OS := $(shell cat /etc/redhat-release)
-endif
-
-# Gets Driver Branch
-DRIVER_BRANCH := $(shell nvidia-smi | grep Driver | cut -f 3 -d' ' | cut -f 1 -d '.')
-
-# Location of the CUDA Toolkit
-CUDA_HOME ?= /usr/local/cuda
-
-ifeq (${ARCH},$(filter ${ARCH},32 64))
-    # If correct architecture and libnvidia-ml library is not found 
-    # within the environment, build using the stub library
-    
-    ifneq (,$(findstring Ubuntu,$(OS)))
-        DEB := $(shell dpkg -l | grep cuda)
-        ifneq (,$(findstring cuda, $(DEB)))
-            NVML_LIB := /usr/lib/nvidia-$(DRIVER_BRANCH)
-        else 
-            NVML_LIB := /lib${ARCH}
-        endif
-    endif
-
-    ifneq (,$(findstring SUSE,$(OS)))
-        RPM := $(shell rpm -qa cuda*)
-        ifneq (,$(findstring cuda, $(RPM)))
-            NVML_LIB := /usr/lib${ARCH}
-        else
-            NVML_LIB := /lib${ARCH}
-        endif
-    endif
-
-    ifneq (,$(findstring CentOS,$(RHEL_OS)))
-        RPM := $(shell rpm -qa cuda*)
-        ifneq (,$(findstring cuda, $(RPM)))
-            NVML_LIB := /usr/lib${ARCH}/nvidia
-        else
-            NVML_LIB := /lib${ARCH}
-        endif
-    endif
-
-    ifneq (,$(findstring Red Hat,$(RHEL_OS)))
-        RPM := $(shell rpm -qa cuda*)
-        ifneq (,$(findstring cuda, $(RPM)))
-            NVML_LIB := /usr/lib${ARCH}/nvidia
-        else
-            NVML_LIB := /lib${ARCH}
-        endif
-    endif
-
-    ifneq (,$(findstring Fedora,$(RHEL_OS)))
-        RPM := $(shell rpm -qa cuda*)
-        ifneq (,$(findstring cuda, $(RPM)))
-            NVML_LIB := /usr/lib${ARCH}/nvidia
-        else
-            NVML_LIB := /lib${ARCH}
-        endif
-    endif
-
+# Locate the CUDA toolkit: honor CUDA_HOME if set, otherwise derive it from
+# nvcc on PATH, otherwise fall back to the default install location.
+ifeq ($(origin CUDA_HOME), undefined)
+NVCC := $(shell command -v nvcc 2>/dev/null)
+ifneq ($(NVCC),)
+CUDA_HOME := $(abspath $(dir $(NVCC))..)
 else
-    NVML_LIB := ${CUDA_HOME}/lib${ARCH}/stubs/
-    $(info "libnvidia-ml.so.1" not found, using stub library.)
+CUDA_HOME := /usr/local/cuda
+endif
 endif
 
-ifneq (${ARCH},$(filter ${ARCH},32 64))
-	$(error Unknown architecture!)
+CXX      ?= g++
+CXXFLAGS ?= -O2 -Wall -Wextra
+CXXFLAGS += -std=c++17
+CPPFLAGS += -I$(CUDA_HOME)/include
+
+# Link against the NVML stub shipped with the CUDA toolkit. The stub carries
+# the libnvidia-ml.so.1 soname, so at runtime the dynamic linker resolves it
+# to the real driver library instead. This makes the build independent of the
+# host architecture and of whether a driver is present at build time (e.g.
+# inside NVIDIA docker containers, where the driver library is only injected
+# at run time). $(CUDA_HOME)/lib64 is an architecture-independent symlink to
+# targets/<arch>-linux/lib on x86_64, aarch64 sbsa and Jetson installs.
+# Deliberately no rpath to the stubs directory.
+LDFLAGS += -L$(CUDA_HOME)/lib64/stubs -L$(CUDA_HOME)/lib64
+LDLIBS  += -lnvidia-ml
+
+ifeq ($(wildcard $(CUDA_HOME)/include/nvml.h),)
+$(warning nvml.h not found under CUDA_HOME=$(CUDA_HOME). Set CUDA_HOME to your CUDA toolkit location.)
 endif
-
-NVML_LIB_L := $(addprefix -L , $(NVML_LIB))
-NVML_LIB_RPATH := $(addprefix -Xlinker -rpath=,$(NVML_LIB))
-
-CPPFLAGS  := -I ${CUDA_HOME}/targets/x86_64-linux/include -I ${CUDA_HOME}/include -O2
-LDFLAGS := -lnvidia-ml $(NVML_LIB_L) ${NVML_LIB_RPATH}
 
 all: gpu_stats
+
 gpu_stats: gpu_stats.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $^ -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $< $(LDFLAGS) $(LDLIBS)
+
+install: gpu_stats
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 0755 gpu_stats $(DESTDIR)$(BINDIR)/
+
 clean:
-	-@rm gpu_stats
+	$(RM) gpu_stats
+
+.PHONY: all install clean

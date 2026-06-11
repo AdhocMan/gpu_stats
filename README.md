@@ -1,6 +1,30 @@
 # GPU STATS
 Measures the total memory usage and estimated utilization per GPU and process.
 
+## Building
+Requires a C++17 compiler and a CUDA toolkit (for the NVML header and stub
+library). No GPU or driver is needed at build time, so the build also works
+inside NVIDIA docker containers (use a `-devel` image, e.g.
+`nvidia/cuda:12.4.1-devel-ubuntu22.04`) and on both x86_64 and aarch64.
+
+```bash
+make
+```
+
+The CUDA toolkit is located via `CUDA_HOME` if set, otherwise from `nvcc` on
+the PATH, otherwise `/usr/local/cuda` is assumed:
+```bash
+make CUDA_HOME=/opt/cuda
+```
+
+To install (default prefix `/usr/local`):
+```bash
+make install PREFIX=$HOME/.local
+```
+
+The binary links against the toolkit's NVML stub, which is resolved to the
+real `libnvidia-ml.so.1` from the driver at run time.
+
 ## Usage
 ```bash
 ./gpu_stats python3 script.py
